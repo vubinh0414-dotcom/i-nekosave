@@ -11,19 +11,12 @@
 ## 2. Cài bằng SideStore
 Chuyển file `NekoSave.ipa` sang iPhone (AirDrop, Files), mở SideStore > My Apps > dấu **+** > chọn file. Nhớ để SideStore tự refresh nền như mày đã set.
 
-## 3. Tạo mã đăng nhập Google (làm 1 lần, khoảng 10 phút)
-1. Vào https://console.cloud.google.com, tạo **project** mới tên `NekoSave`.
-2. Menu **APIs & Services > Library**, tìm **Google Drive API**, bấm **Enable**.
-3. **APIs & Services > OAuth consent screen** (hoặc **Google Auth Platform**): chọn **External**, điền tên app `NekoSave`, email của mày. Ở mục Data Access / Scopes thêm quyền `.../auth/drive.file`.
-4. **Quan trọng:** bấm **Publish app** để chuyển từ *Testing* sang *In production*. Nếu để Testing, đăng nhập sẽ hết hạn sau 7 ngày. Quyền `drive.file` không cần Google duyệt; lúc đăng nhập sẽ có cảnh báo "Google hasn't verified this app", bấm **Advanced > Go to NekoSave** là qua.
-5. **Credentials > Create credentials > OAuth client ID**, Application type chọn **iOS**, Bundle ID điền đúng: `com.nekosave.app`. Bấm Create.
-6. Copy **Client ID** (đuôi `.apps.googleusercontent.com`).
-7. Trong app: **Cài đặt > Google Drive > Đăng nhập Google**, dán Client ID, đăng nhập. App tạo thư mục `NekoSave` trên Drive, file `latest.json` là bản mới nhất, mỗi ngày thêm 1 file `backup-ngày.json`. App chỉ thấy file do chính nó tạo, không đọc được file khác của mày.
-
-Bundle ID có thể bị SideStore đổi lúc cài (nó thêm hậu tố). Nếu Google báo lỗi `invalid_request`/`redirect_uri`, đó là lý do; nhắn tao, tao chỉnh cách đăng nhập.
+## 3. Sync Google bằng Apps Script (không cần Google Cloud, không hết hạn 7 ngày)
+Làm theo file `HUONG-DAN-APPS-SCRIPT.md`: dán `Code.gs` vào Apps Script, đổi TOKEN, Deploy. Rồi trong app: **Cài đặt > Google Sheet / Drive > Cấu hình**, dán URL `/exec` và TOKEN. Mày đã làm cho bản web thì dùng lại đúng URL và TOKEN cũ, không cần làm lại.
+(Bản app này không còn dùng đăng nhập Google trực tiếp nữa, nên bỏ qua mọi bước tạo Client ID.)
 
 ## 4. Chuyển dữ liệu từ bản web
-Trên bản web: **Cài đặt > Xuất file JSON**. Trên app iPhone: **Cài đặt > Nhập file JSON**. Rồi đăng nhập Google để backup.
+Trên bản web: **Cài đặt > Xuất file JSON**. Trên app iPhone: **Cài đặt > Nhập file JSON**. Rồi cấu hình Apps Script để backup.
 
 ## 5. Có gì khác bản web
 - Tên app theo ngôn ngữ máy: tiếng Việt "Mèo tiết kiệm", còn lại "NekoSave" (chữ bên trong app vẫn tiếng Việt).

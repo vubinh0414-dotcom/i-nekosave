@@ -198,7 +198,7 @@ const blank=()=>({v:1,cash:[],coins:[],gold:[],deposits:[],loans:[]});
 const valid=d=>d&&d.v===1&&['cash','coins','gold','deposits','loans'].every(k=>Array.isArray(d[k]));
 
 let db=load(KEY,blank()); if(!valid(db)) db=blank();
-let cfg=Object.assign({clientId:'',connected:false,side:'buy',auto:true,rev:'',dirty:false,hide:false,syncedAt:''},load(CFG,{}));
+let cfg=Object.assign({url:'',token:'',side:'buy',auto:true,rev:0,dirty:false,hide:false,syncedAt:''},load(CFG,{}));
 /* Giá khởi tạo: bảng BTMH trên giavang.org lúc 06:35 08/12/2026 (đ/chỉ). USDT, BTC lấy khi mở app. */
 let px=Object.assign({usdt:0,btc:0,usdtSrc:'chưa có',btcAt:'',goldAt:'06:35 08/12/2026',goldSrc:'giá cài sẵn',
   sjc:{buy:13400000,sell:13800000},k24:{buy:13350000,sell:13750000}},load('taisan.px',{}));
@@ -265,89 +265,69 @@ const saveCfg=()=>store(CFG,cfg);
 let pushTimer;
 function commit(){
   mature(); store(KEY,db); cfg.dirty=true; saveCfg(); render();
-  if(cfg.connected&&cfg.auto){clearTimeout(pushTimer);pushTimer=setTimeout(()=>push(),1500)}
+  if(cfg.url&&cfg.auto){clearTimeout(pushTimer);pushTimer=setTimeout(()=>push(),1500)}
 }
+/* mọi cuộc gọi mạng đi qua phần native của app, không dính CORS */
 async function http(url,opt={}){
   let r;
   try{r=await native('http',{url,method:opt.method||'GET',headers:opt.headers||{},body:opt.body||''})}
-  catch(e){const m=String(e.message||e);throw new Error(m.includes('LOGIN')?'đăng nhập Google đã hết hạn, vào Cài đặt bấm Đăng nhập lại.':m)}
-  if(r.status<200||r.status>=300){
-    let m='';try{m=JSON.parse(r.body).error.message}catch(e){}
-    if(r.status===403&&/has not been used|is disabled/i.test(m))m='chưa bật Google Drive API trong Google Cloud.';
-    throw new Error(m||'máy chủ báo lỗi HTTP '+r.status);
-  }
+  catch(e){throw new Error(String(e.message||e))}
+  if(r.status<200||r.status>=300)throw new Error('máy chủ báo lỗi HTTP '+r.status);
   return r.body;
 }
-const DRIVE='https://www.googleapis.com/drive/v3/files', UPLOAD='https://www.googleapis.com/upload/drive/v3/files';
-const JSONT={'Content-Type':'application/json; charset=UTF-8'};
-async function dfind(q){
-  return JSON.parse(await http(`${DRIVE}?q=${encodeURIComponent(q+' and trashed=false')}&orderBy=modifiedTime%20desc&fields=files(id,headRevisionId)`)).files[0];
+async function apiOnce(body){
+  let text;
+  try{text=await http(cfg.url,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({token:cfg.token,...body})})}
+  catch(e){
+    const m=/HTTP 40[13]/.test(e.message)?'Apps Script chưa cho truy cập. Deploy phải để "Who has access: Anyone".':e.message;
+    throw Object.assign(new Error(m),{net:true});
+  }
+  let j;try{j=JSON.parse(text)}catch(e){throw new Error('Apps Script trả về trang lỗi, không phải dữ liệu. Kiểm tra lại URL /exec.')}
+  if(!j.ok&&!j.conflict)throw new Error(j.error||'Lỗi script'); return j;
 }
-const findFolder=()=>dfind("name='NekoSave' and mimeType='application/vnd.google-apps.folder'");
-const findFile=(dir,name)=>dfind(`name='${name}' and '${dir.id}' in parents`);
-async function folder(){
-  return await findFolder()||JSON.parse(await http(DRIVE+'?fields=id',{method:'POST',headers:JSONT,body:JSON.stringify({name:'NekoSave',mimeType:'application/vnd.google-apps.folder'})}));
+async function api(body){
+  try{return await apiOnce(body)}
+  catch(e){ /* mạng chập chờn khi app vừa mở lại; không tự gửi lại lệnh ghi */
+    if(!e.net||body.action==='backup')throw e;
+    await new Promise(ok=>setTimeout(ok,1500));return apiOnce(body)}
 }
-async function dwrite(dir,name,text,old){
-  const fields='fields=id,headRevisionId';
-  if(old)return JSON.parse(await http(`${UPLOAD}/${old.id}?uploadType=media&${fields}`,{method:'PATCH',headers:JSONT,body:text}));
-  const b='neko'+uid()+uid();
-  const body=`--${b}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify({name,parents:[dir.id]})}\r\n--${b}\r\nContent-Type: application/json\r\n\r\n${text}\r\n--${b}--`;
-  return JSON.parse(await http(`${UPLOAD}?uploadType=multipart&${fields}`,{method:'POST',headers:{'Content-Type':'multipart/related; boundary='+b},body}));
+async function checkConnection(){
+  syncMsg='Đang kiểm tra kết nối…';render();
+  try{
+    const j=await api({action:'restore'});
+    syncMsg='';render();
+    alert('Kết nối tốt. '+(j.data?'Trên Google đã có bản backup.':'Trên Google chưa có bản backup, bấm Đẩy lên.'));
+    await pull(false);if(cfg.dirty&&!syncMsg)push();
+  }catch(e){syncMsg='⚠️ Chưa sync được: '+e.message;render();alert(e.message)}
 }
 let pushing=false;
 async function push(force){
-  if(!cfg.connected||pushing)return; pushing=true;
+  if(!cfg.url||pushing)return; pushing=true;
   const snapshot=JSON.stringify(db);
   try{
-    const dir=await folder(), cur=await findFile(dir,'latest.json');
-    if(cur&&!force&&cur.headRevisionId!==cfg.rev)syncMsg='⚠️ Dữ liệu trên Drive mới hơn. Vào Cài đặt chọn Tải về hoặc Ghi đè.';
-    else{
-      cfg.rev=(await dwrite(dir,'latest.json',snapshot,cur)).headRevisionId; saveCfg();
-      const day=`backup-${today()}.json`;
-      await dwrite(dir,day,snapshot,await findFile(dir,day)); /* mỗi ngày giữ 1 bản */
-      cfg.dirty=JSON.stringify(db)!==snapshot;cfg.syncedAt=new Date().toLocaleString('vi-VN');syncMsg='';saveCfg();
-    }
+    const j=await api({action:'backup',data:JSON.parse(snapshot),baseRev:cfg.rev,force:!!force});
+    if(j.conflict){syncMsg='⚠️ Dữ liệu trên Google mới hơn. Vào Cài đặt chọn Tải về hoặc Ghi đè.'}
+    else{cfg.rev=j.rev;cfg.dirty=JSON.stringify(db)!==snapshot;cfg.syncedAt=new Date().toLocaleString('vi-VN');syncMsg='';saveCfg()}
   }catch(e){syncMsg='⚠️ Chưa sync được: '+e.message}
   pushing=false; render();
   if(!syncMsg&&cfg.dirty&&cfg.auto)setTimeout(()=>push(),500);
 }
-function adopt(data,rev){db=data;cfg.rev=rev;cfg.dirty=false;cfg.syncedAt=new Date().toLocaleString('vi-VN');store(KEY,db);saveCfg()}
+function adopt(j){db=j.data;cfg.rev=j.rev;cfg.dirty=false;cfg.syncedAt=new Date().toLocaleString('vi-VN');store(KEY,db);saveCfg()}
 async function pull(manual){
-  if(!cfg.connected)return;
+  if(!cfg.url)return;
   try{
-    const dir=await findFolder(), cur=dir&&await findFile(dir,'latest.json');
+    const j=await api({action:'restore'});
     syncMsg='';
-    if(!cur){if(manual)alert('Trên Drive chưa có bản backup.');render();return}
-    if(manual||cur.headRevisionId!==cfg.rev){
-      if(!manual&&cfg.dirty)syncMsg='⚠️ Máy này và Drive đều có thay đổi. Vào Cài đặt chọn Tải về hoặc Ghi đè.';
-      else{
-        const data=JSON.parse(await http(`${DRIVE}/${cur.id}?alt=media`));
-        if(!valid(data))throw new Error('file backup không đúng định dạng');
-        if(!manual||confirm('Thay dữ liệu trên máy này bằng bản trên Drive?'))adopt(data,cur.headRevisionId);
-      }
+    if(!j.data){if(manual)alert('Trên Google chưa có bản backup.');render();return}
+    if(!valid(j.data))throw new Error('File backup không đúng định dạng');
+    if(manual){if(confirm('Thay dữ liệu trên máy này bằng bản trên Google?'))adopt(j)}
+    else if(j.rev!==cfg.rev){
+      if(!cfg.dirty)adopt(j);
+      else syncMsg='⚠️ Máy này và Google đều có thay đổi. Vào Cài đặt chọn Tải về hoặc Ghi đè.';
     }
     if(mature()){store(KEY,db);cfg.dirty=true;saveCfg();if(cfg.auto)push()}
     render();
   }catch(e){syncMsg='⚠️ Chưa sync được: '+e.message;render()}
-}
-function loginForm(){
-  const form=$('#form');form.oninput=null;
-  form.innerHTML=`<b>Đăng nhập Google Drive</b><label>Client ID (tạo 1 lần, xem file hướng dẫn)<input name="id" value="${esc(cfg.clientId)}" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="…apps.googleusercontent.com"></label><div class="err"></div><div class="acts"><button class="pri">Đăng nhập</button><button type="button" data-act="close">Huỷ</button></div>`;
-  form.onsubmit=async e=>{e.preventDefault();
-    const id=form.elements.id.value.trim(), err=t=>form.querySelector('.err').textContent=t;
-    if(!/^[\w-]+\.apps\.googleusercontent\.com$/.test(id))return err('Client ID phải kết thúc bằng .apps.googleusercontent.com');
-    err('Đang mở trang Google…');
-    try{await native('signIn',{clientId:id})}catch(x){return err('Chưa đăng nhập được: '+(x.message||x))}
-    const hasData=['cash','coins','gold','deposits','loans'].some(k=>db[k].length);
-    Object.assign(cfg,{clientId:id,connected:true,rev:'',dirty:hasData});saveCfg();syncMsg='';closeDlg();render();
-    await pull(false);if(cfg.dirty&&!syncMsg)await push();
-  };
-  openDlg();
-}
-async function logout(){
-  if(!confirm('Đăng xuất Google? Dữ liệu trên máy và trên Drive vẫn giữ nguyên.'))return;
-  await native('signOut');Object.assign(cfg,{connected:false,rev:''});saveCfg();syncMsg='';render();
 }
 
 /* ---------- giá ---------- */
@@ -530,8 +510,8 @@ const views={
       <div class="acts">${left(l)>0?btn('loan-repay','Nhận trả',l.id,'sm pri'):''}${btn('loan-del','Xoá',l.id,'sm bad')}</div></div>`).join(''):empty('Chưa cho ai mượn.'))+'</div>';
   },
   set(){const l=getLock();return`<div class="list"><div class="card"><b>Giao diện</b><div class="acts">${[['','Theo máy'],['light','Sáng'],['dark','Tối']].map(([v,n])=>`<button class="sm ${theme()===v?'pri':''}" data-act="theme" data-id="${v}" aria-pressed="${theme()===v}">${n}</button>`).join('')}</div></div><div class="card"><b>Khoá app</b><div class="mute">${l?'Đang bật. Tự khoá khi rời app quá 30 giây.':'Chưa bật. Ai mở app cũng xem được.'}</div>
-    <div class="acts">${l?btn('lock-now','Khoá ngay','','sm pri')+btn(l.cred?'bio-off':'bio-on',l.cred?'Tắt Face ID / Touch ID':'Bật Face ID / Touch ID')+btn('pin-set','Đổi mã PIN')+btn('pin-off','Tắt khoá','','sm bad'):btn('pin-set','Đặt mã PIN','','sm pri')}</div></div><div class="card"><b>Google Drive</b><div class="mute">${cfg.connected?`Đã đăng nhập. Sync gần nhất: ${esc(cfg.syncedAt||'chưa')}${cfg.dirty?', còn thay đổi chưa đẩy lên':''}`:'Chưa đăng nhập. Backup thẳng vào thư mục NekoSave trên Drive của bạn.'}</div>
-    <div class="acts">${cfg.connected?btn('sync-push','Đẩy lên','','sm pri')+btn('sync-pull','Tải về')+btn('sync-auto',cfg.auto?'Tự đẩy: đang bật':'Tự đẩy: đang tắt')+btn('login','Đăng nhập lại')+btn('sync-force','Ghi đè Drive','','sm bad')+btn('logout','Đăng xuất','','sm bad'):btn('login','Đăng nhập Google','','sm pri')}</div></div>
+    <div class="acts">${l?btn('lock-now','Khoá ngay','','sm pri')+btn(l.cred?'bio-off':'bio-on',l.cred?'Tắt Face ID / Touch ID':'Bật Face ID / Touch ID')+btn('pin-set','Đổi mã PIN')+btn('pin-off','Tắt khoá','','sm bad'):btn('pin-set','Đặt mã PIN','','sm pri')}</div></div><div class="card"><b>Google Sheet / Drive</b><div class="mute">${cfg.url?`Đã nối Apps Script. Sync gần nhất: ${esc(cfg.syncedAt||'chưa')}${cfg.dirty?', còn thay đổi chưa đẩy lên':''}`:'Chưa nối (xem file HUONG-DAN).'}</div>
+    <div class="acts">${btn('sync-setup','Cấu hình','','sm pri')}${cfg.url?btn('sync-check','Kiểm tra kết nối')+btn('sync-push','Đẩy lên')+btn('sync-pull','Tải về')+btn('sync-force','Ghi đè Google','','sm bad'):''}</div></div>
     <div class="card"><b>File dự phòng</b><div class="acts">${btn('export','Xuất file JSON')}${btn('import','Nhập file JSON')}</div></div>
     <div class="card"><b>Định giá vàng</b><div class="mute">Đang theo giá tiệm ${cfg.side==='buy'?'mua vào':'bán ra'}</div><div class="acts">${btn('side',cfg.side==='buy'?'Đổi sang giá bán ra':'Đổi sang giá mua vào')}</div></div></div>`},
 };
@@ -863,8 +843,19 @@ const acts={
   'dep-del':id=>{if(confirm('Xoá khoản này? Tiền ví VND không thay đổi.')){db.deposits=db.deposits.filter(x=>x.id!==id);commit()}},
   'loan-new':()=>loanForm(),'loan-repay':id=>repay(id),pick:()=>pickContact(),
   'loan-del':id=>{if(confirm('Xoá khoản mượn này? Tiền ví VND không thay đổi.')){db.loans=db.loans.filter(x=>x.id!==id);commit()}},
-  login:()=>loginForm(),logout:()=>logout(),
-  'sync-auto':()=>{cfg.auto=!cfg.auto;saveCfg();render();if(cfg.auto&&cfg.dirty)push()},
+  'sync-check':()=>checkConnection(),
+  'sync-setup':()=>{
+    const form=$('#form');form.oninput=null;
+    form.innerHTML=`<b>Nối Google Apps Script</b><label>URL web app (kết thúc bằng /exec)<input name="url" value="${esc(cfg.url)}" autocapitalize="off" autocorrect="off" spellcheck="false"></label><label>Mã bí mật (TOKEN trong Code.gs)<input name="token" type="password" value="${esc(cfg.token)}" autocapitalize="off" autocorrect="off"></label><label><input type="checkbox" name="auto" ${cfg.auto?'checked':''}>Tự đẩy lên sau mỗi thay đổi</label><div class="err"></div><div class="acts"><button class="pri">Lưu</button><button type="button" data-act="close">Huỷ</button></div>`;
+    form.onsubmit=async e=>{e.preventDefault();
+      const url=form.elements.url.value.trim();
+      if(url&&!/^https:\/\/script\.google\.com\/.+\/exec$/.test(url)){form.querySelector('.err').textContent='URL phải là link script.google.com …/exec';return}
+      if(url!==cfg.url){cfg.rev=0;cfg.dirty=['cash','coins','gold','deposits','loans'].some(k=>db[k].length)}
+      Object.assign(cfg,{url,token:form.elements.token.value.trim(),auto:form.elements.auto.checked});saveCfg();syncMsg='';closeDlg();render();
+      if(url){await pull(false);if(cfg.dirty&&!syncMsg)await push()}
+    };
+    openDlg();
+  },
   'sync-push':()=>push(),'sync-pull':()=>{syncMsg='';pull(true)},
   'sync-force':()=>{if(confirm('Ghi đè bản trên Drive bằng dữ liệu máy này?'))push(true)},
   export:()=>exportFile(),
@@ -876,7 +867,7 @@ document.addEventListener('click',e=>{const b=e.target.closest('[data-act]');if(
 
 async function start(){
   render();
-  if(cfg.connected){await pull(false);if(cfg.dirty&&cfg.auto&&!syncMsg)push()}
+  if(cfg.url){await pull(false);if(cfg.dirty&&cfg.auto&&!syncMsg)push()}
   if(mature()){store(KEY,db);render()}
   refreshPrices();
 }

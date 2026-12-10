@@ -134,7 +134,7 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply, WKURLSchemeHandle
         guard let s = m["url"] as? String, let url = URL(string: s), url.scheme == "https" else { return done(nil, "địa chỉ không hợp lệ") }
         let host = url.host ?? ""
         let google = host == "www.googleapis.com"
-        let allowed = google || host == "api.coingecko.com" || host == "api.coinbase.com" || host == "giavang.org"
+        let allowed = google || ["api.coingecko.com", "api.coinbase.com", "giavang.org", "script.google.com", "script.googleusercontent.com"].contains(host)
         guard allowed else { return done(nil, "địa chỉ không được phép") }
         Task {
             do {
