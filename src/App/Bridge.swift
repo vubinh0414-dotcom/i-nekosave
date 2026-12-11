@@ -6,7 +6,7 @@ import ContactsUI
 import CommonCrypto
 
 /// Cầu nối giữa trang web (giao diện) và iPhone: Drive, Face ID, danh bạ, chia sẻ file, lưu dự phòng.
-final class Bridge: NSObject, WKScriptMessageHandlerWithReply, WKURLSchemeHandler, CNContactPickerDelegate {
+final class Bridge: NSObject, WKScriptMessageHandlerWithReply, WKURLSchemeHandler, WKUIDelegate, CNContactPickerDelegate {
     private var pendingContact: ((Any?, String?) -> Void)?
     private var web: WKWebView?
 
@@ -35,6 +35,7 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply, WKURLSchemeHandle
         cfg.userContentController.addUserScript(WKUserScript(source: js, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         cfg.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: "neko")
         let w = WKWebView(frame: .zero, configuration: cfg)
+        w.uiDelegate = self
         w.scrollView.contentInsetAdjustmentBehavior = .never
         w.scrollView.bounces = false
         w.isOpaque = false
@@ -46,6 +47,24 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply, WKURLSchemeHandle
         w.load(URLRequest(url: URL(string: "neko://app/index.html")!))
         web = w
         return w
+    }
+
+    // MARK: - hộp thoại alert / confirm của trang web (WebKit không tự hiện)
+    private func present(_ message: String, ok: @escaping () -> Void, cancel: (() -> Void)?) {
+        let a = UIAlertController(title: nil, message: message, preferredStyle: .alert)
+        if let cancel {
+            a.addAction(UIAlertAction(title: appName == "Mèo tiết kiệm" ? "Huỷ" : "Cancel", style: .cancel) { _ in cancel() })
+        }
+        a.addAction(UIAlertAction(title: "OK", style: .default) { _ in ok() })
+        if let top = Self.top() { top.present(a, animated: true) } else { cancel?() ?? ok() }
+    }
+    func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String,
+                 initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping () -> Void) {
+        present(message, ok: completionHandler, cancel: nil)
+    }
+    func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String,
+                 initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) {
+        present(message, ok: { completionHandler(true) }, cancel: { completionHandler(false) })
     }
 
     // MARK: - phục vụ file giao diện trong app
